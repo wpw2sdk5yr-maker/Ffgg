@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ashish Trading Bot (Practice)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0b0e11; color: #eaecef; font-family: Arial, sans-serif; padding: 16px; }
+    h1 { font-size: 20px; margin-bottom: 4px; }
+    .sub { color: #848e9c; font-size: 13px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+    .card { background: #161a1e; border: 1px solid #2b3139; border-radius: 10px; padding: 14px; flex: 1; min-width: 150px; }
+    .label { color: #848e9c; font-size: 12px; margin-bottom: 7px; }
+    .big { font-size: 24px; font-weight: bold; }
+    .green { color: #0ecb81; }
+    .red { color: #f6465d; }
+    .yellow { color: #f0b90b; }
+    select, input { background: #1e2329; color: #eaecef; border: 1px solid #2b3139; border-radius: 6px; padding: 9px; font-size: 14px; }
+    button { border: none; border-radius: 8px; padding: 12px 22px; font-size: 15px; font-weight: bold; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    #start { background: #0ecb81; color: #0b0e11; }
+    #stop { background: #f6465d; color: white; }
+    #reset { background: #2b3139; color: #eaecef; }
+    .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+    .field { display: grid; gap: 6px; }
+    .field label { color: #848e9c; font-size: 12px; }
+    .notice { border: 1px solid #5b4b17; color: #f0b90b; background: #211d10; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 12px; }
+    .chart-card { min-width: 280px; }
+    .chart-wrap { height: 240px; position: relative; }
+    canvas { width: 100%; height: 100%; display: block; }
+    .section-title { font-size: 15px; margin-bottom: 12px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #2b3139; white-space: nowrap; }
+    th { color: #848e9c; font-weight: normal; }
+    .empty { color: #848e9c; padding: 16px 8px; text-align: center; }
+    #status { font-size: 13px; color: #848e9c; margin-left: 4px; }
+    #botStatus { font-size: 13px; color: #848e9c; }
+    @media (max-width: 600px) {
+      body { padding: 12px; }
+      .big { font-size: 21px; }
+      .chart-wrap { height: 200px; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Ashish Trading Bot <span class="yellow">(Practice)</span></h1>
+  <p class="sub">Live crypto prices with a paper-trading moving-average strategy.</p>
+  <div class="notice">Market prices stream from Kraken. All trades and balances are simulated; no real orders are placed.</div>
+
+  <div class="row">
+    <div class="card"><div class="label">Live Price</div><div class="big" id="price">Waiting for feed…</div></div>
+    <div class="card"><div class="label">Available Cash</div><div class="big" id="cash">$10,000.00</div></div>
+    <div class="card"><div class="label">Account Equity</div><div class="big" id="equity">$10,000.00</div></div>
+    <div class="card"><div class="label">Realized P&amp;L</div><div class="big" id="realized">$0.00</div></div>
+    <div class="card"><div class="label">Open Position</div><div class="big" id="position">None</div></div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <div class="controls">
+        <div class="field">
+          <label for="symbol">Market</label>
+          <select id="symbol">
+            <option value="BTC/USD">BTC/USD</option>
+            <option value="ETH/USD">ETH/USD</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="orderSize">Paper order size (USD)</label>
+          <input id="orderSize" type="number" min="10" step="10" value="500">
+        </div>
+        <button id="start">Start Bot</button>
+        <button id="stop" disabled>Stop Bot</button>
+        <button id="reset">Reset</button>
+        <span id="status" role="status" aria-live="polite">Connecting to live feed…</span>
+        <span id="botStatus">Bot stopped</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="card chart-card">
+      <div class="section-title">Live Price History</div>
+      <div class="chart-wrap"><canvas id="chart" aria-label="Simulated price chart"></canvas></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="card">
+      <div class="section-title">Paper Trades</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Market</th><th>Side</th><th>Price</th><th>Quantity</th><th>P&amp;L</th></tr></thead>
+          <tbody id="trades"><tr><td class="empty" colspan="6">No trades yet</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const startingCash = 10000;
+      const historyLimit = 100;
+      const prices = [];
+      const trades = [];
+      let cash = startingCash;
+      let realizedPnl = 0;
+      let position = null;
+      let botRunning = false;
+      let tick = 0;
+      let latestPrice = null;
+      let lastPriceAt = 0;
+      let socket = null;
+      let reconnectTimer = null;
+      let reconnectAttempt = 0;
+      let feedGeneration = 0;
+
+      const $ = (id) => document.getElementById(id);
+      const canvas = $("chart");
+      const ctx = canvas.getContext("2d");
+
+      function formatMoney(value) {
+        return new Intl.NumberFormat("en-US", {
+          style: "currency", currency: "USD",
+          minimumFractionDigits: 2, maximumFractionDigits: 2
+        }).format(value);
+      }
+
+      function updateDisplay(draw = true) {
+        const price = latestPrice;
+        const unrealized = position && price !== null
+          ? (price - position.entryPrice) * position.quantity
+          : 0;
+        $("price").textContent = price === null ? "Waiting for feed…" : formatMoney(price);
+        $("cash").textContent = formatMoney(cash);
+        $("equity").textContent = formatMoney(cash + (position && price !== null ? position.quantity * price : 0));
+        $("realized").textContent = formatMoney(realizedPnl);
+        $("realized").className = `big ${realizedPnl >= 0 ? "green" : "red"}`;
+        $("position").textContent = position
+          ? `${position.quantity.toFixed(6)} (${formatMoney(unrealized)} P&L)`
+          : "None";
+        $("position").className = `big ${unrealized >= 0 ? "green" : "red"}`;
+        if (draw) drawChart();
+      }
+
+      function drawChart() {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+        canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const width = rect.width;
+        const height = rect.height;
+        ctx.clearRect(0, 0, width, height);
+        if (prices.length < 2) return;
+
+        const min = Math.min(...prices);
+        const range = Math.max(...prices) - min || 1;
+        const pad = 12;
+        ctx.strokeStyle = "#2b3139";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pad, pad);
+        ctx.lineTo(pad, height - pad);
+        ctx.lineTo(width - pad, height - pad);
+        ctx.stroke();
+
+        ctx.strokeStyle = "#0ecb81";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        prices.forEach((value, index) => {
+          const x = pad + index / (prices.length - 1) * (width - pad * 2);
+          const y = height - pad - (value - min) / range * (height - pad * 2);
+          if (index === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+
+      function renderTrades() {
+        const tbody = $("trades");
+        if (!trades.length) {
+          tbody.innerHTML = '<tr><td class="empty" colspan="6">No trades yet</td></tr>';
+          return;
+        }
+        tbody.replaceChildren(...trades.map((trade) => {
+          const row = document.createElement("tr");
+          const values = [
+            trade.time, trade.market, trade.side, formatMoney(trade.price),
+            trade.quantity.toFixed(6), trade.side === "SELL" ? formatMoney(trade.pnl) : "—"
+          ];
+          values.forEach((value, index) => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            if (index === 2) cell.className = trade.side === "BUY" ? "green" : "red";
+            if (index === 5 && trade.side === "SELL") cell.className = trade.pnl >= 0 ? "green" : "red";
+            row.appendChild(cell);
+          });
+          return row;
+        }));
+      }
+
+      function addTrade(side, price, quantity, pnl = 0) {
+        trades.unshift({
+          time: new Date().toLocaleTimeString(),
+          market: $("symbol").value, side, price, quantity, pnl
+        });
+        if (trades.length > 50) trades.pop();
+        renderTrades();
+      }
+
+      function step() {
+        if (latestPrice === null || !lastPriceAt || Date.now() - lastPriceAt > 10000) return;
+        tick++;
+        const next = latestPrice;
+        prices.push(next);
+        if (prices.length > historyLimit) prices.shift();
+
+        const fastPeriod = 5;
+        const slowPeriod = 12;
+        const fast = prices.slice(-fastPeriod).reduce((a, b) => a + b, 0) /
+          Math.min(prices.length, fastPeriod);
+        const slowValues = prices.slice(-slowPeriod);
+        const slow = slowValues.reduce((a, b) => a + b, 0) / slowValues.length;
+
+        if (botRunning && tick >= slowPeriod) {
+          if (!position && fast > slow) {
+            const requestedSize = Number($("orderSize").value);
+            const spend = Math.min(requestedSize, cash);
+            if (Number.isFinite(spend) && spend >= 10) {
+              const quantity = spend / next;
+              cash -= spend;
+              position = { entryPrice: next, quantity };
+              addTrade("BUY", next, quantity);
+            }
+          } else if (position && fast <= slow) {
+            const proceeds = position.quantity * next;
+            const pnl = (next - position.entryPrice) * position.quantity;
+            cash += proceeds;
+            realizedPnl += pnl;
+            addTrade("SELL", next, position.quantity, pnl);
+            position = null;
+          }
+        }
+        updateDisplay();
+      }
+
+      function connectFeed() {
+        const generation = ++feedGeneration;
+        window.clearTimeout(reconnectTimer);
+        if (socket) socket.close();
+
+        $("status").textContent = `Connecting to Kraken (${$("symbol").value})…`;
+        lastPriceAt = 0;
+        updateDisplay();
+
+        try {
+          socket = new WebSocket("wss://ws.kraken.com/v2");
+        } catch (error) {
+          $("status").textContent = `Live feed unavailable: ${error.message}`;
+          scheduleReconnect(generation);
+          return;
+        }
+
+        socket.addEventListener("open", () => {
+          if (generation !== feedGeneration) return;
+          reconnectAttempt = 0;
+          socket.send(JSON.stringify({
+            method: "subscribe",
+            params: { channel: "trade", symbol: [$("symbol").value] }
+          }));
+          $("status").textContent = "Connected; waiting for live prices…";
+        });
+
+        socket.addEventListener("message", (event) => {
+          if (generation !== feedGeneration) return;
+          let message;
+          try {
+            message = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+          if (message.success === false || message.error) {
+            $("status").textContent = `Kraken subscription error: ${message.error || "request rejected"}`;
+            return;
+          }
+          if (message.channel !== "trade" || !Array.isArray(message.data)) return;
+          const matchingTrade = message.data.find((trade) =>
+            trade.symbol === $("symbol").value && Number.isFinite(Number(trade.price))
+          );
+          if (!matchingTrade) return;
+
+          latestPrice = Number(matchingTrade.price);
+          lastPriceAt = Date.now();
+          $("status").textContent = `Live on Kraken · updated ${new Date().toLocaleTimeString()}`;
+          updateDisplay(false);
+        });
+
+        socket.addEventListener("error", () => {
+          if (generation === feedGeneration) $("status").textContent = "Live feed connection error; reconnecting…";
+        });
+
+        socket.addEventListener("close", () => {
+          if (generation !== feedGeneration) return;
+          $("status").textContent = "Live feed disconnected; reconnecting…";
+          scheduleReconnect(generation);
+        });
+      }
+
+      function scheduleReconnect(generation) {
+        if (generation !== feedGeneration) return;
+        const delay = Math.min(30000, 1000 * (2 ** reconnectAttempt));
+        reconnectAttempt++;
+        reconnectTimer = window.setTimeout(() => {
+          if (generation === feedGeneration) connectFeed();
+        }, delay);
+      }
+
+      $("start").addEventListener("click", () => {
+        if (botRunning) return;
+        botRunning = true;
+        $("botStatus").textContent = "Bot running (paper)";
+        $("start").disabled = true;
+        $("stop").disabled = false;
+      });
+
+      $("stop").addEventListener("click", () => {
+        botRunning = false;
+        $("botStatus").textContent = "Bot stopped";
+        $("start").disabled = false;
+        $("stop").disabled = true;
+      });
+
+      $("reset").addEventListener("click", () => {
+        botRunning = false;
+        cash = startingCash;
+        realizedPnl = 0;
+        position = null;
+        tick = 0;
+        prices.length = 0;
+        tick = 0;
+        trades.length = 0;
+        $("start").disabled = false;
+        $("stop").disabled = true;
+        $("botStatus").textContent = "Bot stopped";
+        connectFeed();
+        renderTrades();
+        updateDisplay();
+      });
+
+      $("symbol").addEventListener("change", () => {
+        botRunning = false;
+        cash = startingCash;
+        realizedPnl = 0;
+        position = null;
+        tick = 0;
+        prices.length = 0;
+        trades.length = 0;
+        latestPrice = null;
+        lastPriceAt = 0;
+        $("start").disabled = false;
+        $("stop").disabled = true;
+        $("botStatus").textContent = "Bot stopped";
+        renderTrades();
+        connectFeed();
+        updateDisplay();
+      });
+      window.addEventListener("resize", drawChart);
+      updateDisplay();
+      connectFeed();
+      window.setInterval(step, 1000);
+    })();
+  </script>
+</body>
+</html>
